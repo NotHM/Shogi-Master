@@ -55,6 +55,15 @@ import {
   buildCurriculumBoardState,
   buildMistakeRefutationBoardState,
 } from './engine/strategyCurriculum';
+import {
+  P2PClient,
+  P2PConnectionState,
+  P2PMessage,
+  P2PTransportKind,
+  buildInviteUrl,
+  isStaticHosting,
+  normalizeRoomCode,
+} from './engine/p2pClient';
 
 type PrimaryTab = 'match' | 'strategies' | 'dojo' | 'academy' | 'tournaments' | 'legend' | 'tests';
 type OpponentMode = 'ai' | 'pass' | 'ws_online' | 'webrtc_p2p';
@@ -359,8 +368,9 @@ export default function App() {
 
   // Online WebSocket & WebRTC P2P State
   const wsRef = useRef<WebSocket | null>(null);
-  const [, setWsConnected] = useState<boolean>(false);
+  const [wsConnected, setWsConnected] = useState<boolean>(false);
   const [myClientId, setMyClientId] = useState<string>('');
+  const myClientIdRef = useRef<string>('');
   const [onlineCount, setOnlineCount] = useState<number>(1);
   const [queueSearching, setQueueSearching] = useState<string | null>(null);
   const [lobbyRooms, setLobbyRooms] = useState<
@@ -391,21 +401,38 @@ export default function App() {
     slotId: string;
   } | null>(null);
   const [onlineMySide, setOnlineMySide] = useState<PlayerSide>('sente');
-  const [, setChatLog] = useState<{ sender: string; text: string }[]>([]);
+  const [chatLog, setChatLog] = useState<{ sender: string; text: string }[]>([]);
 
   // PeerJS / Manual WebRTC SDP State
-  const [p2pStatus, setP2pStatus] = useState<string>('Ready to host or join');
+  const staticHost = useMemo(() => isStaticHosting(), []);
+  const [p2pStatus, setP2pStatus] = useState<string>('Ready to host or join a direct P2P match.');
+  const [p2pConnState, setP2pConnState] = useState<P2PConnectionState>('idle');
+  const [p2pTransport, setP2pTransport] = useState<P2PTransportKind>('none');
   const [p2pRoomCode, setP2pRoomCode] = useState<string>('');
   const [p2pJoinInput, setP2pJoinInput] = useState<string>('');
+  const [p2pOpponentName, setP2pOpponentName] = useState<string>('Opponent');
+  const [p2pChatInput, setP2pChatInput] = useState<string>('');
+  const [p2pCopiedKind, setP2pCopiedKind] = useState<'code' | 'link' | 'offer' | 'answer' | null>(null);
+  const [p2pPendingRematch, setP2pPendingRematch] = useState<{
+    sender: string;
+    scale: BoardScaleId;
+    timeControl: TimeControlId;
+  } | null>(null);
+  const [p2pRematchRequestedByMe, setP2pRematchRequestedByMe] = useState<boolean>(false);
   const [manualOfferOut, setManualOfferOut] = useState<string>('');
   const [manualOfferIn, setManualOfferIn] = useState<string>('');
   const [manualAnswerOut, setManualAnswerOut] = useState<string>('');
   const [manualAnswerIn, setManualAnswerIn] = useState<string>('');
-  const peerRef = useRef<any>(null);
-  const peerConnRef = useRef<any>(null);
-  const manualPcRef = useRef<RTCPeerConnection | null>(null);
-  const manualDcRef = useRef<RTCDataChannel | null>(null);
+  const p2pClientRef = useRef<P2PClient | null>(null);
+  const p2pSeqRef = useRef<number>(0);
+  const p2pMessageHandlerRef = useRef<(msg: P2PMessage) => void>(() => {});
+  const p2pConnectedHandlerRef = useRef<(side: PlayerSide, transport: P2PTransportKind) => void>(() => {});
+  const p2pDisconnectedHandlerRef = useRef<(reason: string) => void>(() => {});
   const [isExportingZip, setIsExportingZip] = useState<boolean>(false);
+
+  const sendP2P = useCallback((msg: P2PMessage): boolean => {
+    return p2pClientRef.current?.send(msg) ?? false;
+  }, []);
 
   const selectedBot: AIMasterProfile = useMemo(
     () => AI_MASTERS.find(b => b.id === selectedBotId) || AI_MASTERS[7],
@@ -772,7 +799,8 @@ export default function App() {
       moveObj: LegalMove,
       promoteDecision: boolean,
       isRemote = false,
-      autoSecondStep?: LegalMove | null
+      autoSecondStep?: LegalMove | null,
+      finishTurn = true
     ) => {
       const moving = board[fromR]?.[fromC];
       if (!moving) return;
@@ -945,6 +973,24 @@ export default function App() {
       setMoveLog(prev => [{ id: Date.now() + Math.random(), text: logLine, owner: movingPiece.owner }, ...prev]);
 
       if (triggeredHumanEvolution) {
+        if (!isRemote) {
+          p2pSeqRef.current += 1;
+          const payload: P2PMessage = {
+            kind: 'move',
+            fromR,
+            fromC,
+            moveObj,
+            promoteDecision,
+            autoSecondStep: autoSecondStep || null,
+            finishTurn: false,
+            seq: p2pSeqRef.current,
+          };
+          if (opponentMode === 'ws_online' && wsRef.current?.readyState === WebSocket.OPEN) {
+            wsRef.current.send(JSON.stringify({ type: 'room:move', action: payload, finishTurn: false }));
+          } else if (opponentMode === 'webrtc_p2p') {
+            sendP2P(payload);
+          }
+        }
         return;
       }
 
@@ -955,6 +1001,23 @@ export default function App() {
           scale,
         });
         if (secondAnalysis.moves.length > 0) {
+          if (!isRemote) {
+            p2pSeqRef.current += 1;
+            const payload: P2PMessage = {
+              kind: 'move',
+              fromR,
+              fromC,
+              moveObj,
+              promoteDecision,
+              finishTurn: false,
+              seq: p2pSeqRef.current,
+            };
+            if (opponentMode === 'ws_online' && wsRef.current?.readyState === WebSocket.OPEN) {
+              wsRef.current.send(JSON.stringify({ type: 'room:move', action: payload, finishTurn: false }));
+            } else if (opponentMode === 'webrtc_p2p') {
+              sendP2P(payload);
+            }
+          }
           setMultiStepOrigin({ r: fromR, c: fromC });
           setMultiStepCurrent({ r: moveObj.r, c: moveObj.c });
           setSelectedCell({ r: moveObj.r, c: moveObj.c });
@@ -967,24 +1030,31 @@ export default function App() {
       }
 
       if (!isRemote) {
-        const payload = {
+        p2pSeqRef.current += 1;
+        const payload: P2PMessage = {
           kind: 'move',
           fromR,
           fromC,
           moveObj,
           promoteDecision,
+          autoSecondStep: autoSecondStep || null,
+          finishTurn: true,
+          seq: p2pSeqRef.current,
         };
         if (opponentMode === 'ws_online' && wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: 'room:move', action: payload, finishTurn: true }));
         } else if (opponentMode === 'webrtc_p2p') {
-          if (peerConnRef.current?.open) peerConnRef.current.send(payload);
-          else if (manualDcRef.current?.readyState === 'open') manualDcRef.current.send(JSON.stringify(payload));
+          sendP2P(payload);
         }
+      }
+
+      if (!finishTurn) {
+        return;
       }
 
       finalizeTurn(nextBoard, nextHands, movingPiece.owner, nextLionBan);
     },
-    [board, hands, banishedPieces, scale, turn, moveNumber, moveLog, lionTradeBan, multiStepCurrent, multiStepOrigin, opponentMode, onlineMySide, finalizeTurn]
+    [board, hands, banishedPieces, scale, turn, moveNumber, moveLog, lionTradeBan, multiStepCurrent, multiStepOrigin, opponentMode, onlineMySide, finalizeTurn, sendP2P]
   );
 
   const performHandDrop = useCallback(
@@ -1027,18 +1097,18 @@ export default function App() {
       setMoveLog(prev => [{ id: Date.now() + Math.random(), text: logLine, owner }, ...prev]);
 
       if (!isRemote) {
-        const payload = { kind: 'drop', code, toR, toC, owner };
+        p2pSeqRef.current += 1;
+        const payload: P2PMessage = { kind: 'drop', code, toR, toC, owner, seq: p2pSeqRef.current };
         if (opponentMode === 'ws_online' && wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: 'room:move', action: payload, finishTurn: true }));
         } else if (opponentMode === 'webrtc_p2p') {
-          if (peerConnRef.current?.open) peerConnRef.current.send(payload);
-          else if (manualDcRef.current?.readyState === 'open') manualDcRef.current.send(JSON.stringify(payload));
+          sendP2P(payload);
         }
       }
 
       finalizeTurn(nextBoard, nextHands, owner, null);
     },
-    [board, hands, banishedPieces, scale, turn, moveNumber, moveLog, lionTradeBan, opponentMode, finalizeTurn]
+    [board, hands, banishedPieces, scale, turn, moveNumber, moveLog, lionTradeBan, opponentMode, finalizeTurn, sendP2P]
   );
 
   // Trigger AI Master Move when it is Gote's turn in 'ai' mode
@@ -1073,7 +1143,7 @@ export default function App() {
 
   // GRAND 36x36 ADJUSTABLE TURN TIMER (Forces a move OR passes/gives up turn — NEVER ends the game!)
   const passTurnNow = useCallback(
-    (fromTimerExpiry = false) => {
+    (fromTimerExpiry = false, isRemote = false) => {
       if (victoryBanner || pendingPromotion || pendingEvolution) return;
       const sideLabel = turn === 'sente' ? '▲ Sente' : '△ Gote';
       const nextSide: PlayerSide = turn === 'sente' ? 'gote' : 'sente';
@@ -1103,8 +1173,11 @@ export default function App() {
           : `⏭ ${sideLabel} yielded their turn to ${nextSide === 'sente' ? '▲ Sente' : '△ Gote'} — game continues.`
       );
       Sound.playKomaClack(false);
+      if (!isRemote && opponentMode === 'webrtc_p2p') {
+        sendP2P({ kind: 'turn:pass', fromTimerExpiry });
+      }
     },
-    [victoryBanner, pendingPromotion, pendingEvolution, turn, moveNumber, grandTurnLimitSeconds]
+    [victoryBanner, pendingPromotion, pendingEvolution, turn, moveNumber, grandTurnLimitSeconds, opponentMode, sendP2P]
   );
 
   const executeAutoCommanderMoveNow = useCallback(() => {
@@ -1459,6 +1532,9 @@ export default function App() {
     if (multiStepCurrent && canActThisTurn) {
       if (r === multiStepCurrent.r && c === multiStepCurrent.c) {
         // Clicking the Lion itself stays in place and finishes the 1-step move
+        if (opponentMode === 'webrtc_p2p') {
+          sendP2P({ kind: 'turn:finish', side: turn });
+        }
         finalizeTurn(board, hands, turn, lionTradeBan);
         return;
       }
@@ -1468,6 +1544,9 @@ export default function App() {
         return;
       }
       // If user clicked outside the 2nd-step radius, finish the 1-step Lion move cleanly so the board never locks
+      if (opponentMode === 'webrtc_p2p') {
+        sendP2P({ kind: 'turn:finish', side: turn });
+      }
       finalizeTurn(board, hands, turn, lionTradeBan);
       return;
     }
@@ -2009,6 +2088,10 @@ export default function App() {
   // WEBSOCKET SERVER CONNECTION (MATCHMAKING, CLOCKS & TOURNAMENTS)
   // ============================================================================
   useEffect(() => {
+    if (staticHost) {
+      setWsConnected(false);
+      return;
+    }
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const wsUrl = `${proto}//${window.location.host}/ws`;
     let ws: WebSocket | null = null;
@@ -2025,6 +2108,7 @@ export default function App() {
         try {
           const data = JSON.parse(ev.data);
           if (data.type === 'welcome') {
+            myClientIdRef.current = data.clientId;
             setMyClientId(data.clientId);
           } else if (data.type === 'lobby:update') {
             setOnlineCount(data.onlineCount || 1);
@@ -2048,18 +2132,8 @@ export default function App() {
           } else if (data.type === 'room:move') {
             setSenteMs(data.senteMs);
             setGoteMs(data.goteMs);
-            if (data.senderId !== myClientId && data.action) {
-              if (data.action.kind === 'move') {
-                performBoardMove(
-                  data.action.fromR,
-                  data.action.fromC,
-                  data.action.moveObj,
-                  Boolean(data.action.promoteDecision),
-                  true
-                );
-              } else if (data.action.kind === 'drop') {
-                performHandDrop(data.action.code, data.action.toR, data.action.toC, data.action.owner, true);
-              }
+            if (data.senderId !== myClientIdRef.current && data.action) {
+              p2pMessageHandlerRef.current(data.action as P2PMessage);
             }
           } else if (data.type === 'room:chat') {
             setChatLog(prev => [...prev, { sender: data.sender, text: data.text }]);
@@ -2074,6 +2148,7 @@ export default function App() {
         }
       };
 
+      ws.onerror = () => setWsConnected(false);
       ws.onclose = () => setWsConnected(false);
     } catch {
       // ignore offline
@@ -2081,7 +2156,7 @@ export default function App() {
     return () => {
       ws?.close();
     };
-  }, []);
+  }, [staticHost]);
 
   // ============================================================================
   // SYNCHRONIZED MULTI-FILE .ZIP PROJECT EXPORTER
@@ -2114,135 +2189,313 @@ export default function App() {
   };
 
   // ============================================================================
-  // WEBRTC P2P HANDLERS (PeerJS + Manual SDP)
+  // WEBRTC P2P HANDLERS (PeerJS + Manual SDP, Ref-Backed to Prevent Stale State)
   // ============================================================================
-  const hostPeerRoom = () => {
-    const PeerCls = (window as any).Peer;
-    if (!PeerCls) {
-      setP2pStatus('PeerJS script loading — or use Manual SDP below.');
+  useEffect(() => {
+    p2pMessageHandlerRef.current = (msg: P2PMessage) => {
+      switch (msg.kind) {
+        case 'match:start': {
+          setP2pOpponentName(msg.hostName || 'Host');
+          setP2pPendingRematch(null);
+          setP2pRematchRequestedByMe(false);
+          setChatLog(prev => [
+            ...prev,
+            { sender: 'System', text: `Match started vs ${msg.hostName || 'Host'} (${SCALE_CONFIGS[msg.scale].name}, ${TIME_CONTROL_SPECS[msg.timeControl].label}).` },
+          ]);
+          setOpponentMode('webrtc_p2p');
+          setOnlineMySide('gote');
+          startNewMatch(msg.scale, msg.timeControl, msg.warDraftPreset);
+          setSenteMs(msg.senteMs);
+          setGoteMs(msg.goteMs);
+          setActiveTab('match');
+          break;
+        }
+        case 'match:hello': {
+          setP2pOpponentName(msg.guestName || 'Guest');
+          setChatLog(prev => [...prev, { sender: 'System', text: `${msg.guestName || 'Guest'} joined the match.` }]);
+          break;
+        }
+        case 'move': {
+          performBoardMove(
+            msg.fromR,
+            msg.fromC,
+            msg.moveObj,
+            Boolean(msg.promoteDecision),
+            true,
+            msg.autoSecondStep || null,
+            msg.finishTurn !== false
+          );
+          break;
+        }
+        case 'drop': {
+          performHandDrop(msg.code, msg.toR, msg.toC, msg.owner, true);
+          break;
+        }
+        case 'turn:finish': {
+          finalizeTurn(board, hands, msg.side, lionTradeBan);
+          break;
+        }
+        case 'turn:pass': {
+          passTurnNow(Boolean(msg.fromTimerExpiry), true);
+          break;
+        }
+        case 'evolution': {
+          const updatedBoard = cloneBoard(board);
+          const targetPiece = updatedBoard[msg.r]?.[msg.c];
+          if (targetPiece && msg.chosenCode) {
+            targetPiece.code = msg.chosenCode;
+            targetPiece.promoted = true;
+            if (typeof msg.tier === 'number') targetPiece.tier = msg.tier;
+          }
+          setBoard(updatedBoard);
+          Sound.playSolvedChime();
+          finalizeTurn(updatedBoard, hands, targetPiece?.owner || turn, lionTradeBan);
+          break;
+        }
+        case 'clock:sync': {
+          setSenteMs(msg.senteMs);
+          setGoteMs(msg.goteMs);
+          break;
+        }
+        case 'chat': {
+          setChatLog(prev => [...prev.slice(-100), { sender: msg.sender, text: msg.text }]);
+          break;
+        }
+        case 'resign': {
+          const winnerLabel = msg.side === 'sente' ? '△ Gote' : '▲ Sente';
+          setVictoryBanner({
+            title: `${winnerLabel} Wins by Resignation!`,
+            reason: `${msg.side === 'sente' ? '▲ Sente' : '△ Gote'} resigned the P2P match.`,
+          });
+          Sound.playSolvedChime();
+          break;
+        }
+        case 'rematch:request': {
+          setP2pPendingRematch({
+            sender: msg.sender,
+            scale: msg.scale,
+            timeControl: msg.timeControl,
+          });
+          setChatLog(prev => [
+            ...prev,
+            { sender: 'System', text: `${msg.sender} requested a rematch (${SCALE_CONFIGS[msg.scale].name}).` },
+          ]);
+          break;
+        }
+        case 'rematch:accept': {
+          setP2pPendingRematch(null);
+          setP2pRematchRequestedByMe(false);
+          startNewMatch(msg.scale, msg.timeControl, msg.warDraftPreset);
+          setChatLog(prev => [...prev, { sender: 'System', text: 'Rematch accepted — starting fresh board!' }]);
+          setActiveTab('match');
+          break;
+        }
+        case 'rematch:decline': {
+          setP2pRematchRequestedByMe(false);
+          setChatLog(prev => [...prev, { sender: 'System', text: 'Opponent declined the rematch request.' }]);
+          break;
+        }
+      }
+    };
+  });
+
+  useEffect(() => {
+    p2pConnectedHandlerRef.current = (side: PlayerSide, _transport: P2PTransportKind) => {
+      setOnlineMySide(side);
+      setOpponentMode('webrtc_p2p');
+      setP2pPendingRematch(null);
+      setP2pRematchRequestedByMe(false);
+      p2pSeqRef.current = 0;
+
+      if (side === 'sente') {
+        const tcSpec = TIME_CONTROL_SPECS[timeControl];
+        setChatLog([{ sender: 'System', text: `P2P connected! You are ▲ Sente (${SCALE_CONFIGS[scale].name}, ${tcSpec.label}).` }]);
+        startNewMatch(scale, timeControl, warDraftPreset);
+        p2pClientRef.current?.send({
+          kind: 'match:start',
+          scale,
+          timeControl,
+          hostName: progression.name,
+          warDraftPreset,
+          senteMs: tcSpec.initialMs,
+          goteMs: tcSpec.initialMs,
+        });
+        setActiveTab('match');
+      } else {
+        setChatLog([{ sender: 'System', text: 'P2P connected! Waiting for host match setup...' }]);
+        p2pClientRef.current?.send({
+          kind: 'match:hello',
+          guestName: progression.name,
+        });
+      }
+    };
+  });
+
+  useEffect(() => {
+    p2pDisconnectedHandlerRef.current = (reason: string) => {
+      setP2pPendingRematch(null);
+      setP2pRematchRequestedByMe(false);
+      setChatLog(prev => [...prev, { sender: 'System', text: reason }]);
+    };
+  });
+
+  useEffect(() => {
+    const client = new P2PClient({
+      onStatus: msg => setP2pStatus(msg),
+      onStateChange: (state, side, transport) => {
+        setP2pConnState(state);
+        setP2pTransport(transport);
+        if (state === 'hosting' || state === 'connecting' || state === 'connected') {
+          setOnlineMySide(side);
+        }
+      },
+      onRoomCode: code => setP2pRoomCode(code),
+      onMessage: msg => p2pMessageHandlerRef.current(msg),
+      onConnected: (side, transport) => p2pConnectedHandlerRef.current(side, transport),
+      onDisconnected: reason => p2pDisconnectedHandlerRef.current(reason),
+    });
+    p2pClientRef.current = client;
+    return () => {
+      client.disconnect(true);
+      p2pClientRef.current = null;
+    };
+  }, []);
+
+  // Auto-detect shareable ?room=<id> invite link on page load
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const inviteRoom = params.get('room');
+    if (inviteRoom && inviteRoom.trim()) {
+      const cleaned = normalizeRoomCode(inviteRoom);
+      setP2pJoinInput(cleaned);
+      setActiveTab('tournaments');
+      setP2pStatus(`Invite link detected for room [${cleaned}] — click "Connect to Room" to join as △ Gote.`);
+    }
+  }, []);
+
+  // Periodic clock sync from host during live P2P matches so clocks stay aligned
+  useEffect(() => {
+    if (opponentMode !== 'webrtc_p2p' || p2pConnState !== 'connected' || onlineMySide !== 'sente' || victoryBanner) {
       return;
     }
-    const code = 'taikyoku-' + Math.floor(1000 + Math.random() * 9000);
-    if (peerRef.current) peerRef.current.destroy();
-    const peer = new PeerCls(code);
-    peerRef.current = peer;
-    setOnlineMySide('sente');
-    setP2pStatus(`Creating Room ${code}...`);
+    const timer = setInterval(() => {
+      sendP2P({ kind: 'clock:sync', senteMs, goteMs, turn });
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [opponentMode, p2pConnState, onlineMySide, victoryBanner, senteMs, goteMs, turn, sendP2P]);
 
-    peer.on('open', (id: string) => {
-      setP2pRoomCode(id);
-      setP2pStatus(`Hosting [${id}] as ▲ Sente. Share code with friend!`);
-    });
-    peer.on('connection', (conn: any) => {
-      peerConnRef.current = conn;
-      conn.on('open', () => {
-        setOpponentMode('webrtc_p2p');
-        setP2pStatus('Connected P2P! You play ▲ Sente.');
-        setActiveTab('match');
-      });
-      conn.on('data', (payload: any) => {
-        if (payload?.kind === 'move') {
-          performBoardMove(payload.fromR, payload.fromC, payload.moveObj, Boolean(payload.promoteDecision), true);
-        } else if (payload?.kind === 'drop') {
-          performHandDrop(payload.code, payload.toR, payload.toC, payload.owner, true);
-        }
-      });
-    });
+  const copyP2PText = async (text: string, kind: 'code' | 'link' | 'offer' | 'answer') => {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setP2pCopiedKind(kind);
+      setTimeout(() => setP2pCopiedKind(prev => (prev === kind ? null : prev)), 2000);
+    } catch {
+      setP2pStatus('Clipboard unavailable — please select and copy the text manually.');
+    }
+  };
+
+  const hostPeerRoom = () => {
+    p2pClientRef.current?.hostPeerRoom();
   };
 
   const joinPeerRoom = () => {
-    const PeerCls = (window as any).Peer;
-    if (!PeerCls || !p2pJoinInput.trim()) return;
-    if (peerRef.current) peerRef.current.destroy();
-    const peer = new PeerCls();
-    peerRef.current = peer;
-    setOnlineMySide('gote');
-    setP2pStatus(`Joining ${p2pJoinInput.trim()}...`);
+    const cleaned = normalizeRoomCode(p2pJoinInput);
+    if (!cleaned) {
+      setP2pStatus('Enter a room code or paste an invite link first.');
+      return;
+    }
+    setP2pJoinInput(cleaned);
+    p2pClientRef.current?.joinPeerRoom(cleaned);
+  };
 
-    peer.on('open', () => {
-      const conn = peer.connect(p2pJoinInput.trim(), { reliable: true });
-      peerConnRef.current = conn;
-      conn.on('open', () => {
-        setOpponentMode('webrtc_p2p');
-        setP2pStatus('Connected P2P! You play △ Gote.');
-        setActiveTab('match');
-      });
-      conn.on('data', (payload: any) => {
-        if (payload?.kind === 'move') {
-          performBoardMove(payload.fromR, payload.fromC, payload.moveObj, Boolean(payload.promoteDecision), true);
-        } else if (payload?.kind === 'drop') {
-          performHandDrop(payload.code, payload.toR, payload.toC, payload.owner, true);
-        }
-      });
+  const disconnectP2P = () => {
+    p2pClientRef.current?.disconnect(false);
+    setP2pPendingRematch(null);
+    setP2pRematchRequestedByMe(false);
+    setManualOfferOut('');
+    setManualAnswerOut('');
+    if (opponentMode === 'webrtc_p2p') {
+      setOpponentMode('ai');
+    }
+  };
+
+  const sendP2PChat = () => {
+    const text = p2pChatInput.trim();
+    if (!text) return;
+    setChatLog(prev => [...prev.slice(-100), { sender: progression.name, text }]);
+    setP2pChatInput('');
+    sendP2P({ kind: 'chat', sender: progression.name, text });
+  };
+
+  const resignP2PMatch = () => {
+    if (victoryBanner || opponentMode !== 'webrtc_p2p' || p2pConnState !== 'connected') return;
+    sendP2P({ kind: 'resign', side: onlineMySide });
+    const winnerLabel = onlineMySide === 'sente' ? '△ Gote' : '▲ Sente';
+    setVictoryBanner({
+      title: `${winnerLabel} Wins by Resignation!`,
+      reason: 'You resigned the P2P match.',
     });
   };
 
+  const requestP2PRematch = () => {
+    if (p2pConnState !== 'connected') return;
+    setP2pRematchRequestedByMe(true);
+    sendP2P({
+      kind: 'rematch:request',
+      sender: progression.name,
+      scale,
+      timeControl,
+    });
+    setChatLog(prev => [...prev, { sender: 'System', text: 'Rematch request sent to opponent...' }]);
+  };
+
+  const acceptP2PRematch = () => {
+    if (!p2pPendingRematch) return;
+    const { scale: nextScale, timeControl: nextTc } = p2pPendingRematch;
+    setP2pPendingRematch(null);
+    setP2pRematchRequestedByMe(false);
+    sendP2P({ kind: 'rematch:accept', scale: nextScale, timeControl: nextTc, warDraftPreset });
+    startNewMatch(nextScale, nextTc, warDraftPreset);
+    setActiveTab('match');
+  };
+
+  const declineP2PRematch = () => {
+    setP2pPendingRematch(null);
+    sendP2P({ kind: 'rematch:decline' });
+  };
+
   const generateManualOffer = async () => {
-    setOnlineMySide('sente');
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-    manualPcRef.current = pc;
-    const dc = pc.createDataChannel('taikyoku');
-    manualDcRef.current = dc;
-    dc.onopen = () => {
-      setOpponentMode('webrtc_p2p');
-      setP2pStatus('Manual WebRTC Connected! You play ▲ Sente.');
-      setActiveTab('match');
-    };
-    dc.onmessage = ev => {
-      const payload = JSON.parse(ev.data);
-      if (payload?.kind === 'move') {
-        performBoardMove(payload.fromR, payload.fromC, payload.moveObj, Boolean(payload.promoteDecision), true);
-      } else if (payload?.kind === 'drop') {
-        performHandDrop(payload.code, payload.toR, payload.toC, payload.owner, true);
-      }
-    };
-    pc.onicecandidate = e => {
-      if (!e.candidate && pc.localDescription) {
-        setManualOfferOut(btoa(JSON.stringify(pc.localDescription)));
-        setP2pStatus('Offer token ready — copy and send to opponent.');
-      }
-    };
-    const offer = await pc.createOffer();
-    await pc.setLocalDescription(offer);
+    if (!p2pClientRef.current) return;
+    try {
+      setManualOfferOut('');
+      setManualAnswerOut('');
+      const token = await p2pClientRef.current.createManualOffer();
+      setManualOfferOut(token);
+    } catch (err) {
+      setP2pStatus(err instanceof Error ? err.message : 'Failed to create Manual SDP offer.');
+    }
   };
 
   const generateManualAnswer = async () => {
-    if (!manualOfferIn.trim()) return;
-    setOnlineMySide('gote');
-    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
-    manualPcRef.current = pc;
-    pc.ondatachannel = ev => {
-      manualDcRef.current = ev.channel;
-      ev.channel.onopen = () => {
-        setOpponentMode('webrtc_p2p');
-        setP2pStatus('Manual WebRTC Connected! You play △ Gote.');
-        setActiveTab('match');
-      };
-      ev.channel.onmessage = msgEv => {
-        const payload = JSON.parse(msgEv.data);
-        if (payload?.kind === 'move') {
-          performBoardMove(payload.fromR, payload.fromC, payload.moveObj, Boolean(payload.promoteDecision), true);
-        } else if (payload?.kind === 'drop') {
-          performHandDrop(payload.code, payload.toR, payload.toC, payload.owner, true);
-        }
-      };
-    };
-    pc.onicecandidate = e => {
-      if (!e.candidate && pc.localDescription) {
-        setManualAnswerOut(btoa(JSON.stringify(pc.localDescription)));
-        setP2pStatus('Answer token ready — copy and send back to Host.');
-      }
-    };
-    const offerDesc = JSON.parse(atob(manualOfferIn.trim()));
-    await pc.setRemoteDescription(offerDesc);
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
+    if (!p2pClientRef.current) return;
+    try {
+      setManualAnswerOut('');
+      const token = await p2pClientRef.current.acceptManualOfferAndCreateAnswer(manualOfferIn);
+      setManualAnswerOut(token);
+    } catch (err) {
+      setP2pStatus(err instanceof Error ? err.message : 'Failed to create Manual SDP answer.');
+    }
   };
 
   const completeManualHandshake = async () => {
-    if (!manualAnswerIn.trim() || !manualPcRef.current) return;
-    const ansDesc = JSON.parse(atob(manualAnswerIn.trim()));
-    await manualPcRef.current.setRemoteDescription(ansDesc);
+    if (!p2pClientRef.current) return;
+    try {
+      await p2pClientRef.current.completeManualHandshake(manualAnswerIn);
+    } catch (err) {
+      setP2pStatus(err instanceof Error ? err.message : 'Failed to complete Manual SDP handshake.');
+    }
   };
 
   const formatClock = (ms: number) => {
@@ -2621,8 +2874,17 @@ export default function App() {
               </button>
             </div>
 
-            {/* Right: Turn Indicator + Fit / Undo / Reset */}
+            {/* Right: Turn Indicator + Fit / Undo / Reset (or Resign/Rematch in P2P) */}
             <div className="flex items-center gap-1.5 shrink-0">
+              {opponentMode === 'webrtc_p2p' && p2pConnState === 'connected' && (
+                <span
+                  className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-950/90 border border-emerald-500/50 text-emerald-300 font-semibold whitespace-nowrap text-[11px]"
+                  title={`Connected via ${p2pTransport === 'manual_sdp' ? 'Manual WebRTC SDP' : 'PeerJS'} vs ${p2pOpponentName}`}
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  P2P · {onlineMySide === 'sente' ? '▲ Sente' : '△ Gote'}
+                </span>
+              )}
               <span className="font-bold text-amber-300 font-mono-code whitespace-nowrap px-1">
                 M{moveNumber} · {turn === 'sente' ? '▲ Sente' : '△ Gote'}
               </span>
@@ -2634,8 +2896,9 @@ export default function App() {
                 Fit
               </button>
               <button
+                disabled={opponentMode === 'webrtc_p2p'}
                 onClick={() => {
-                  if (undoStack.length === 0) return;
+                  if (opponentMode === 'webrtc_p2p' || undoStack.length === 0) return;
                   const last = undoStack[undoStack.length - 1];
                   setUndoStack(s => s.slice(0, -1));
                   setBoard(last.board);
@@ -2652,16 +2915,27 @@ export default function App() {
                   setEnemyMovesOverlay([]);
                   setAttackersOfSelected([]);
                 }}
-                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold whitespace-nowrap"
+                title={opponentMode === 'webrtc_p2p' ? 'Undo is disabled during live P2P matches' : 'Undo last move'}
+                className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 disabled:cursor-not-allowed text-slate-200 font-semibold whitespace-nowrap"
               >
                 Undo
               </button>
-              <button
-                onClick={() => startNewMatch(scale, timeControl)}
-                className="px-2 py-1 rounded bg-rose-950/80 hover:bg-rose-900 border border-rose-500/40 text-rose-200 font-semibold whitespace-nowrap"
-              >
-                Reset
-              </button>
+              {opponentMode === 'webrtc_p2p' && p2pConnState === 'connected' ? (
+                <button
+                  onClick={resignP2PMatch}
+                  disabled={Boolean(victoryBanner)}
+                  className="px-2 py-1 rounded bg-rose-950/80 hover:bg-rose-900 disabled:opacity-40 border border-rose-500/40 text-rose-200 font-semibold whitespace-nowrap"
+                >
+                  Resign
+                </button>
+              ) : (
+                <button
+                  onClick={() => startNewMatch(scale, timeControl)}
+                  className="px-2 py-1 rounded bg-rose-950/80 hover:bg-rose-900 border border-rose-500/40 text-rose-200 font-semibold whitespace-nowrap"
+                >
+                  Reset
+                </button>
+              )}
             </div>
           </div>
 
@@ -3384,6 +3658,9 @@ export default function App() {
                               setBoard(updatedBoard);
                               setPendingEvolution(null);
                               Sound.playSolvedChime();
+                              if (opponentMode === 'webrtc_p2p') {
+                                sendP2P({ kind: 'evolution', r: evo.r, c: evo.c, chosenCode: opt.code, tier: opt.tier });
+                              }
                               finalizeTurn(updatedBoard, evo.nextHands, evo.completedBy, evo.nextLionBan);
                             }}
                             className="w-full text-left p-3 rounded-xl bg-slate-950 hover:bg-emerald-950/60 border border-slate-700 hover:border-emerald-400 transition-colors flex items-center justify-between gap-3"
@@ -3406,6 +3683,9 @@ export default function App() {
                       onClick={() => {
                         const evo = pendingEvolution;
                         setPendingEvolution(null);
+                        if (opponentMode === 'webrtc_p2p') {
+                          sendP2P({ kind: 'evolution', r: evo.r, c: evo.c, chosenCode: null });
+                        }
                         finalizeTurn(evo.nextBoard, evo.nextHands, evo.completedBy, evo.nextLionBan);
                       }}
                       className="w-full py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs font-semibold"
@@ -3706,6 +3986,78 @@ export default function App() {
                     )}
                   </div>
                 </div>
+
+                {/* 4. Live P2P Chat & Match Controls */}
+                {(opponentMode === 'webrtc_p2p' || opponentMode === 'ws_online') && (
+                  <div className="bg-slate-900 border border-emerald-500/30 rounded-xl p-3 flex flex-col gap-2 max-h-[220px]">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-emerald-300">
+                        {opponentMode === 'webrtc_p2p' ? `P2P Chat · ${p2pOpponentName}` : 'Room Chat'}
+                      </span>
+                      {opponentMode === 'webrtc_p2p' && p2pConnState === 'connected' && (
+                        <span className="text-[10px] font-mono-code text-emerald-400">
+                          {p2pTransport === 'manual_sdp' ? 'Direct SDP' : 'PeerJS'}
+                        </span>
+                      )}
+                    </div>
+                    {p2pPendingRematch && (
+                      <div className="p-2 rounded bg-amber-950/60 border border-amber-500/50 text-[11px] space-y-1.5">
+                        <div className="text-amber-200 font-semibold">
+                          {p2pPendingRematch.sender} wants a rematch!
+                        </div>
+                        <div className="flex gap-1.5">
+                          <button
+                            onClick={acceptP2PRematch}
+                            className="flex-1 py-1 rounded bg-emerald-500 text-slate-950 font-bold"
+                          >
+                            Accept
+                          </button>
+                          <button
+                            onClick={declineP2PRematch}
+                            className="flex-1 py-1 rounded bg-slate-800 text-slate-300 font-semibold"
+                          >
+                            Decline
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    <div className="flex-1 overflow-y-auto space-y-1 text-[11px] max-h-[110px] pr-1">
+                      {chatLog.length === 0 ? (
+                        <div className="text-slate-500">Say hello to your opponent...</div>
+                      ) : (
+                        chatLog.map((c, idx) => (
+                          <div key={idx} className="leading-snug">
+                            <span className={`font-semibold ${c.sender === 'System' ? 'text-amber-400' : 'text-sky-300'}`}>
+                              {c.sender}:
+                            </span>{' '}
+                            <span className="text-slate-200">{c.text}</span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                    <form
+                      onSubmit={e => {
+                        e.preventDefault();
+                        sendP2PChat();
+                      }}
+                      className="flex gap-1.5"
+                    >
+                      <input
+                        type="text"
+                        value={p2pChatInput}
+                        onChange={e => setP2pChatInput(e.target.value)}
+                        placeholder="Send message..."
+                        className="flex-1 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-xs text-white focus:outline-none focus:border-emerald-500"
+                      />
+                      <button
+                        type="submit"
+                        className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold text-xs"
+                      >
+                        Send
+                      </button>
+                    </form>
+                  </div>
+                )}
               </aside>
             )}
           </div>
@@ -4939,7 +5291,192 @@ export default function App() {
       {activeTab === 'tournaments' && (
         <div className="flex-1 overflow-y-auto p-6 bg-[#0b0e14]">
           <div className="max-w-7xl mx-auto space-y-6">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="flex flex-col gap-6">
+              <div className={`bg-slate-900 border border-emerald-500/40 rounded-xl p-5 space-y-4 ${staticHost ? 'order-first' : 'order-last'}`}>
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-bold text-base text-white flex items-center gap-2">
+                      <span>Direct Browser-to-Browser WebRTC P2P</span>
+                      <span
+                        className={`text-[10px] font-mono-code px-2 py-0.5 rounded-full border ${
+                          p2pConnState === 'connected'
+                            ? 'bg-emerald-950 border-emerald-400 text-emerald-300'
+                            : p2pConnState === 'hosting' || p2pConnState === 'connecting'
+                            ? 'bg-amber-950 border-amber-400 text-amber-300'
+                            : p2pConnState === 'error'
+                            ? 'bg-rose-950 border-rose-400 text-rose-300'
+                            : 'bg-slate-950 border-slate-700 text-slate-400'
+                        }`}
+                      >
+                        {p2pConnState.toUpperCase()}
+                      </span>
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">{p2pStatus}</p>
+                  </div>
+                  {p2pConnState !== 'idle' && (
+                    <button
+                      onClick={disconnectP2P}
+                      className="px-3 py-1.5 rounded-lg bg-rose-950 hover:bg-rose-900 border border-rose-500/40 text-rose-200 font-semibold text-xs"
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+                  <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-2.5">
+                    <div className="font-bold text-emerald-400">1. Host PeerJS Room (▲ Sente)</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <select
+                        value={scale}
+                        onChange={e => setScale(e.target.value as BoardScaleId)}
+                        className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                      >
+                        <option value="dobutsu">3×4 Dōbutsu</option>
+                        <option value="shogi9">9×9 Standard</option>
+                        <option value="chu12">12×12 Chū</option>
+                        <option value="war12">12×12 War</option>
+                        <option value="taikyoku36">36×36 Grand</option>
+                      </select>
+                      <select
+                        value={timeControl}
+                        onChange={e => setTimeControl(e.target.value as TimeControlId)}
+                        className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                      >
+                        <option value="blitz">Blitz 3+2</option>
+                        <option value="rapid">Rapid 10+5</option>
+                        <option value="classical">Classical 30+10</option>
+                        <option value="correspondence_2d">2 Days</option>
+                      </select>
+                    </div>
+                    <button
+                      onClick={hostPeerRoom}
+                      className="w-full py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold"
+                    >
+                      {p2pRoomCode && p2pConnState === 'hosting' ? 'Regenerate Room Code' : 'Generate Room Code'}
+                    </button>
+                    {p2pRoomCode && p2pTransport === 'peerjs' && (
+                      <div className="space-y-1.5">
+                        <div className="p-2 rounded bg-slate-900 border border-emerald-500/40 font-mono-code text-center font-bold text-emerald-300 select-all">
+                          {p2pRoomCode}
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            onClick={() => copyP2PText(p2pRoomCode, 'code')}
+                            className="py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                          >
+                            {p2pCopiedKind === 'code' ? 'Copied!' : 'Copy Code'}
+                          </button>
+                          <button
+                            onClick={() => copyP2PText(buildInviteUrl(p2pRoomCode), 'link')}
+                            className="py-1.5 rounded bg-emerald-950 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-200 font-semibold"
+                          >
+                            {p2pCopiedKind === 'link' ? 'Link Copied!' : 'Copy Invite Link'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-2.5">
+                    <div className="font-bold text-sky-400">2. Join PeerJS Room (△ Gote)</div>
+                    <p className="text-[11px] text-slate-400">
+                      Paste the host’s room code or full invite URL. Host sets the board scale and clock automatically.
+                    </p>
+                    <input
+                      type="text"
+                      value={p2pJoinInput}
+                      onChange={e => setP2pJoinInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') joinPeerRoom();
+                      }}
+                      placeholder="Code or invite link (e.g. taikyoku-abc234)"
+                      className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-700 text-white font-mono-code"
+                    />
+                    <button
+                      onClick={joinPeerRoom}
+                      className="w-full py-2 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
+                    >
+                      Connect to Room
+                    </button>
+                  </div>
+
+                  <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-2">
+                    <div className="font-bold text-amber-300">3. Zero-Broker Manual SDP</div>
+                    <div className="flex gap-1.5">
+                      <button
+                        onClick={generateManualOffer}
+                        className="flex-1 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                      >
+                        1. Host Offer
+                      </button>
+                      <button
+                        onClick={generateManualAnswer}
+                        className="flex-1 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+                      >
+                        2. Guest Answer
+                      </button>
+                      <button
+                        onClick={completeManualHandshake}
+                        className="flex-1 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold"
+                      >
+                        3. Link
+                      </button>
+                    </div>
+                    <div className="flex gap-1">
+                      <input
+                        type="text"
+                        value={manualOfferOut || manualOfferIn}
+                        onChange={e => {
+                          setManualOfferOut('');
+                          setManualOfferIn(e.target.value);
+                        }}
+                        placeholder="Offer SDP token (copy or paste here)..."
+                        className="flex-1 px-2 py-1 rounded bg-slate-900 border border-slate-800 font-mono-code text-[10px]"
+                      />
+                      {(manualOfferOut || manualOfferIn) && (
+                        <button
+                          onClick={() => copyP2PText(manualOfferOut || manualOfferIn, 'offer')}
+                          className="px-2 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200"
+                        >
+                          {p2pCopiedKind === 'offer' ? 'Copied' : 'Copy'}
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex gap-1">
+                      <input
+                        type="text"
+                        value={manualAnswerOut || manualAnswerIn}
+                        onChange={e => {
+                          setManualAnswerOut('');
+                          setManualAnswerIn(e.target.value);
+                        }}
+                        placeholder="Answer SDP token (copy or paste here)..."
+                        className="flex-1 px-2 py-1 rounded bg-slate-900 border border-slate-800 font-mono-code text-[10px]"
+                      />
+                      {(manualAnswerOut || manualAnswerIn) && (
+                        <button
+                          onClick={() => copyP2PText(manualAnswerOut || manualAnswerIn, 'answer')}
+                          className="px-2 rounded bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200"
+                        >
+                          {p2pCopiedKind === 'answer' ? 'Copied' : 'Copy'}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div className="space-y-6">
+              {!wsConnected && staticHost && (
+                <div className="bg-slate-900/70 border border-slate-700 rounded-xl px-4 py-3 text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Running on static hosting (GitHub Pages). Use <strong className="text-emerald-300">Direct Browser-to-Browser WebRTC P2P</strong> above for live multiplayer — no backend server needed.
+                  </span>
+                  <span className="font-mono-code text-[10px] text-slate-400">WS lobby inactive</span>
+                </div>
+              )}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
               <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
@@ -5201,86 +5738,6 @@ export default function App() {
               ))}
             </div>
 
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h3 className="font-bold text-base text-white">
-                    Direct Browser-to-Browser WebRTC P2P (PeerJS & Serverless SDP)
-                  </h3>
-                  <p className="text-xs text-slate-400">{p2pStatus}</p>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-2.5">
-                  <div className="font-bold text-emerald-400">1. Host PeerJS Room (▲ Sente)</div>
-                  <button
-                    onClick={hostPeerRoom}
-                    className="w-full py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-slate-950 font-bold"
-                  >
-                    Generate Room Code
-                  </button>
-                  {p2pRoomCode && (
-                    <div className="p-2 rounded bg-slate-900 border border-emerald-500/40 font-mono-code text-center font-bold text-emerald-300">
-                      {p2pRoomCode}
-                    </div>
-                  )}
-                </div>
-
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-2.5">
-                  <div className="font-bold text-sky-400">2. Join PeerJS Room (△ Gote)</div>
-                  <input
-                    type="text"
-                    value={p2pJoinInput}
-                    onChange={e => setP2pJoinInput(e.target.value)}
-                    placeholder="Enter Room Code (e.g. taikyoku-4821)"
-                    className="w-full px-3 py-1.5 rounded bg-slate-900 border border-slate-700 text-white font-mono-code"
-                  />
-                  <button
-                    onClick={joinPeerRoom}
-                    className="w-full py-2 rounded bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold"
-                  >
-                    Connect to Room
-                  </button>
-                </div>
-
-                <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 space-y-2">
-                  <div className="font-bold text-amber-300">3. Zero-Broker Manual SDP</div>
-                  <div className="flex gap-1.5">
-                    <button
-                      onClick={generateManualOffer}
-                      className="flex-1 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
-                    >
-                      1. Host Offer
-                    </button>
-                    <button
-                      onClick={generateManualAnswer}
-                      className="flex-1 py-1.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
-                    >
-                      2. Guest Answer
-                    </button>
-                    <button
-                      onClick={completeManualHandshake}
-                      className="flex-1 py-1.5 rounded bg-amber-500 text-slate-950 font-bold"
-                    >
-                      3. Link
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    value={manualOfferOut || manualOfferIn}
-                    onChange={e => setManualOfferIn(e.target.value)}
-                    placeholder="Offer SDP token (copy or paste here)..."
-                    className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-800 font-mono-code text-[10px]"
-                  />
-                  <input
-                    type="text"
-                    value={manualAnswerOut || manualAnswerIn}
-                    onChange={e => setManualAnswerIn(e.target.value)}
-                    placeholder="Answer SDP token (copy or paste here)..."
-                    className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-800 font-mono-code text-[10px]"
-                  />
-                </div>
               </div>
             </div>
           </div>
@@ -5866,13 +6323,40 @@ export default function App() {
             </div>
             <h2 className="font-kanji font-black text-2xl text-amber-300">{victoryBanner.title}</h2>
             <p className="text-xs text-slate-300 leading-relaxed">{victoryBanner.reason}</p>
-            <div className="flex justify-center gap-3 pt-2">
-              <button
-                onClick={() => startNewMatch(scale, timeControl)}
-                className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
-              >
-                Play Again ({SCALE_CONFIGS[scale].name})
-              </button>
+            <div className="flex flex-wrap justify-center gap-3 pt-2">
+              {opponentMode === 'webrtc_p2p' && p2pConnState === 'connected' ? (
+                p2pPendingRematch ? (
+                  <>
+                    <button
+                      onClick={acceptP2PRematch}
+                      className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs"
+                    >
+                      Accept Rematch ({SCALE_CONFIGS[p2pPendingRematch.scale].name})
+                    </button>
+                    <button
+                      onClick={declineP2PRematch}
+                      className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs"
+                    >
+                      Decline
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    onClick={requestP2PRematch}
+                    disabled={p2pRematchRequestedByMe}
+                    className="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-slate-950 font-bold text-xs"
+                  >
+                    {p2pRematchRequestedByMe ? 'Waiting for Opponent...' : `Request Rematch (${SCALE_CONFIGS[scale].name})`}
+                  </button>
+                )
+              ) : (
+                <button
+                  onClick={() => startNewMatch(scale, timeControl)}
+                  className="px-5 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs"
+                >
+                  Play Again ({SCALE_CONFIGS[scale].name})
+                </button>
+              )}
               <button
                 onClick={() => setVictoryBanner(null)}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold text-xs"
