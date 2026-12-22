@@ -59,7 +59,7 @@ export function drawKomaTile(
   ctx.fill();
 
   ctx.lineWidth = Math.max(1.2, cs * 0.045);
-  ctx.strokeStyle = isSente ? '#1e293b' : '#991b1b';
+  ctx.strokeStyle = isSente ? '#0a0a0a' : '#991b1b';
   ctx.stroke();
 
   // Draw 8-direction movement pips along the inner Koma edge when cs >= 22 and labelMode !== 'kanji'
@@ -146,15 +146,15 @@ export function drawCompassMatrix(canvas: HTMLCanvasElement | null, spec: PieceS
       const val = spec.compass[r][c];
       const x = c * cell;
       const y = r * cell;
-      cCtx.fillStyle = (r + c) % 2 === 0 ? '#0f172a' : '#1e293b';
+      cCtx.fillStyle = (r + c) % 2 === 0 ? '#0a0a0a' : '#171717';
       cCtx.fillRect(x, y, cell, cell);
-      cCtx.strokeStyle = '#334155';
+      cCtx.strokeStyle = '#2e2e2e';
       cCtx.strokeRect(x, y, cell, cell);
 
       if (val === 9) {
-        cCtx.fillStyle = '#f59e0b';
+        cCtx.fillStyle = '#facc15';
         cCtx.fillRect(x + 2, y + 2, cell - 4, cell - 4);
-        cCtx.fillStyle = '#020617';
+        cCtx.fillStyle = '#000000';
         cCtx.font = 'bold 9px "JetBrains Mono"';
         cCtx.textAlign = 'center';
         cCtx.textBaseline = 'middle';

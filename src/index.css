@@ -1,12 +1,39 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Black & Yellow Theme Override */
+@theme {
+  --color-slate-50: #ffffff;
+  --color-slate-100: #f5f5f5;
+  --color-slate-200: #e5e5e5;
+  --color-slate-300: #d4d4d4;
+  --color-slate-400: #a3a3a3;
+  --color-slate-500: #737373;
+  --color-slate-600: #4d4d4d;
+  --color-slate-700: #333333;
+  --color-slate-800: #1f1f1f;
+  --color-slate-900: #0d0d0d;
+  --color-slate-950: #050505;
+
+  --color-amber-50: #fefce8;
+  --color-amber-100: #fef9c3;
+  --color-amber-200: #fef08a;
+  --color-amber-300: #fde047;
+  --color-amber-400: #facc15;
+  --color-amber-500: #facc15;
+  --color-amber-600: #eab308;
+  --color-amber-700: #ca8a04;
+  --color-amber-800: #a16207;
+  --color-amber-900: #3a2e00;
+  --color-amber-950: #1c1600;
+}
+
 @layer base {
   :root {
     --kaya-light: #e6c280;
     --kaya-mid: #d4a85c;
     --kaya-dark: #b5853b;
-    --sumi-ink: #111827;
+    --sumi-ink: #0a0a0a;
   }
 
   * {
@@ -19,8 +46,8 @@
     margin: 0;
     padding: 0;
     font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-    background-color: #0b0e14;
-    color: #f1f5f9;
+    background-color: #000000;
+    color: #f5f5f5;
     overflow: hidden;
   }
 }
@@ -40,23 +67,23 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: rgba(15, 23, 42, 0.6);
+  background: #050505;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(217, 119, 6, 0.45);
+  background: rgba(250, 204, 21, 0.5);
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(217, 119, 6, 0.8);
+  background: rgba(250, 204, 21, 0.9);
 }
 
 /* Traditional Shogi Pentagon Tile Shape */
 .shogi-koma {
   clip-path: polygon(50% 2%, 93% 19%, 98% 97%, 2% 97%, 7% 19%);
-  background: linear-gradient(180deg, #fdf3d7 0%, #f3d79b 65%, #dfc07c 100%);
-  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  background: linear-gradient(180deg, #fef08a 0%, #facc15 65%, #eab308 100%);
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 
 .kaya-surface {
-  background: radial-gradient(circle at center, #251c12 0%, #140f0a 100%);
+  background: radial-gradient(circle at center, #141414 0%, #000000 100%);
 }

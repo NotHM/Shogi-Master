@@ -122,8 +122,10 @@ export default function App() {
   const [taikyokuAutoPromote, setTaikyokuAutoPromote] = useState<boolean>(true);
   const [matchStatusNotice, setMatchStatusNotice] = useState<string | null>(null);
 
-  // Settings Tab State (Houses Multi-Agent Team, 327 Automated User Tests, and App Preferences)
-  const [settingsSubTab, setSettingsSubTab] = useState<'agents' | 'tests' | 'prefs'>('agents');
+  // Settings Tab State (On static hosting like GitHub Pages, only Display & Audio preferences are shown)
+  const [settingsSubTab, setSettingsSubTab] = useState<'agents' | 'tests' | 'prefs'>(() =>
+    isStaticHosting() ? 'prefs' : 'agents'
+  );
   const [agentSuiteReport, setAgentSuiteReport] = useState<AgentTeamSuiteReport>(() => runAllStudioAgents());
   const [selectedAgentId, setSelectedAgentId] = useState<string>('tester-warbudget');
   const [testCategoryFilter, setTestCategoryFilter] = useState<TestCategory | 'all'>('all');
@@ -2536,7 +2538,7 @@ export default function App() {
     activeTab === 'strategies' || activeTab === 'dojo' || activeTab === 'academy' || activeTab === 'legend';
 
   return (
-    <div className="h-screen w-screen flex flex-col bg-[#0b0e14] text-slate-100 overflow-hidden">
+    <div className="h-screen w-screen flex flex-col bg-black text-slate-100 overflow-hidden">
       {/* ==================== MOBILE-FIRST TOPBAR (MAIN VIEW & COLLAPSIBLE MENU HUB) ==================== */}
       <header className="min-h-12 shrink-0 bg-slate-950 border-b border-slate-800 px-2.5 sm:px-4 py-1.5 flex items-center justify-between gap-2 z-30 overflow-x-auto">
         {/* Zone 1: Compact Brand Wordmark */}
@@ -2612,23 +2614,29 @@ export default function App() {
 
           <button
             onClick={() => {
-              setTestSuiteSummary(runAllUserTests(testCategoryFilter === 'all' ? undefined : testCategoryFilter));
+              if (!staticHost) {
+                setTestSuiteSummary(runAllUserTests(testCategoryFilter === 'all' ? undefined : testCategoryFilter));
+              } else {
+                setSettingsSubTab('prefs');
+              }
               setActiveTab('tests');
             }}
             className={`px-2.5 sm:px-3 py-1.5 rounded-lg transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 ${
               activeTab === 'tests'
-                ? 'bg-emerald-400 text-slate-950 font-bold shadow-sm'
-                : 'text-emerald-300 hover:text-emerald-200 hover:bg-slate-800/70'
+                ? 'bg-amber-400 text-slate-950 font-bold shadow-sm'
+                : 'text-slate-300 hover:text-amber-200 hover:bg-slate-800/70'
             }`}
           >
             <span>Settings</span>
-            <span
-              className={`hidden xl:inline text-[10px] px-1.5 py-0.2 rounded font-mono-code ${
-                activeTab === 'tests' ? 'bg-slate-950/20 text-slate-950' : 'bg-emerald-950 text-emerald-300'
-              }`}
-            >
-              Agents·331
-            </span>
+            {!staticHost && (
+              <span
+                className={`hidden xl:inline text-[10px] px-1.5 py-0.2 rounded font-mono-code ${
+                  activeTab === 'tests' ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-800 text-amber-300'
+                }`}
+              >
+                Agents·331
+              </span>
+            )}
           </button>
         </nav>
 
@@ -2687,14 +2695,16 @@ export default function App() {
             </button>
           )}
 
-          <button
-            onClick={exportFullProjectZip}
-            disabled={isExportingZip}
-            className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
-            title="Download Complete Standalone Project .ZIP"
-          >
-            {isExportingZip ? '...' : '.ZIP'}
-          </button>
+          {!staticHost && (
+            <button
+              onClick={exportFullProjectZip}
+              disabled={isExportingZip}
+              className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-bold transition-colors whitespace-nowrap shrink-0"
+              title="Download Complete Standalone Project .ZIP"
+            >
+              {isExportingZip ? '...' : '.ZIP'}
+            </button>
+          )}
         </div>
       </header>
 
@@ -4066,7 +4076,7 @@ export default function App() {
 
       {/* ==================== VIEW 1B: 4-PHASE SHŌGI STRATEGY CURRICULUM (OPENERS · CASTLING · MID-GAME · END-GAME) ==================== */}
       {activeTab === 'strategies' && (
-        <div className="flex-1 flex flex-col overflow-hidden bg-[#0b0e14]">
+        <div className="flex-1 flex flex-col overflow-hidden bg-black">
           {/* Phase Track & Scale Filter Strip */}
           <div className="bg-slate-900 border-b border-slate-800 px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -4496,7 +4506,7 @@ export default function App() {
 
       {/* ==================== VIEW 2: DOJO (TSUME, TACTICS, PUZZLE RUSH & 208 SANDBOX) ==================== */}
       {activeTab === 'dojo' && (
-        <div className="flex-1 flex flex-col overflow-hidden bg-[#0b0e14]">
+        <div className="flex-1 flex flex-col overflow-hidden bg-black">
           <div className="bg-slate-900 border-b border-slate-800 px-3 sm:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-1.5 flex-wrap">
               <button
@@ -5001,7 +5011,7 @@ export default function App() {
 
       {/* ==================== VIEW 3: ACADEMY (ALL 40 INTERACTIVE LESSONS) ==================== */}
       {activeTab === 'academy' && (
-        <div className="flex-1 flex overflow-hidden bg-[#0b0e14] relative">
+        <div className="flex-1 flex overflow-hidden bg-black relative">
           {trainingSidebarOpen && (
             <aside className="fixed md:static inset-y-24 left-0 w-96 max-w-[88vw] shrink-0 bg-slate-950 border-r border-slate-800 flex flex-col p-4 space-y-3 overflow-hidden z-30 shadow-2xl md:shadow-none">
               <div className="flex items-center justify-between">
@@ -5289,7 +5299,7 @@ export default function App() {
 
       {/* ==================== VIEW 4: ONLINE MATCHMAKING, TOURNAMENTS & PROGRESSION ==================== */}
       {activeTab === 'tournaments' && (
-        <div className="flex-1 overflow-y-auto p-6 bg-[#0b0e14]">
+        <div className="flex-1 overflow-y-auto p-6 bg-black">
           <div className="max-w-7xl mx-auto space-y-6">
             <div className="flex flex-col gap-6">
               <div className={`bg-slate-900 border border-emerald-500/40 rounded-xl p-5 space-y-4 ${staticHost ? 'order-first' : 'order-last'}`}>
@@ -5746,7 +5756,7 @@ export default function App() {
 
       {/* ==================== VIEW 5: COMPLETE 208+ PIECE LEGEND & PROMOTED-ONLY CATALOG ==================== */}
       {activeTab === 'legend' && (
-        <div className="flex-1 flex flex-col overflow-hidden bg-[#0b0e14] p-6">
+        <div className="flex-1 flex flex-col overflow-hidden bg-black p-6">
           <div className="max-w-7xl w-full mx-auto flex-1 flex flex-col overflow-hidden space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div>
@@ -5848,55 +5858,64 @@ export default function App() {
         </div>
       )}
 
-      {/* ==================== VIEW 4: SETTINGS TAB (MULTI-AGENT STUDIO TEAM, 327 USER TESTS & PREFS) ==================== */}
+      {/* ==================== VIEW 4: SETTINGS TAB ==================== */}
       {activeTab === 'tests' && (
-        <div className="flex-1 flex flex-col overflow-hidden bg-[#0b0e14] p-4 md:p-6">
+        <div className="flex-1 flex flex-col overflow-hidden bg-black p-4 md:p-6">
           <div className="max-w-6xl w-full mx-auto flex-1 flex flex-col overflow-hidden space-y-3.5">
             {/* Settings Sub-Navigation Header */}
-            <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg p-1 text-xs">
-                <button
-                  onClick={() => setSettingsSubTab('agents')}
-                  className={`px-3 py-1.5 rounded-md font-bold transition-colors ${
-                    settingsSubTab === 'agents'
-                      ? 'bg-emerald-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  1. Multi-Agent Studio Team (8 Agents: Testers, Designers, Gamers)
-                </button>
-                <button
-                  onClick={() => {
-                    setTestSuiteSummary(runAllUserTests(testCategoryFilter === 'all' ? undefined : testCategoryFilter));
-                    setSettingsSubTab('tests');
-                  }}
-                  className={`px-3 py-1.5 rounded-md font-bold transition-colors ${
-                    settingsSubTab === 'tests'
-                      ? 'bg-amber-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  2. Automated & Interactive User Tests (327 Suites)
-                </button>
-                <button
-                  onClick={() => setSettingsSubTab('prefs')}
-                  className={`px-3 py-1.5 rounded-md font-bold transition-colors ${
-                    settingsSubTab === 'prefs'
-                      ? 'bg-sky-500 text-slate-950'
-                      : 'text-slate-300 hover:text-white'
-                  }`}
-                >
-                  3. Display, Audio & .ZIP Export
-                </button>
+            {!staticHost ? (
+              <div className="bg-slate-900 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 bg-slate-950 border border-slate-800 rounded-lg p-1 text-xs">
+                  <button
+                    onClick={() => setSettingsSubTab('agents')}
+                    className={`px-3 py-1.5 rounded-md font-bold transition-colors ${
+                      settingsSubTab === 'agents'
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    1. Multi-Agent Studio Team (8 Agents: Testers, Designers, Gamers)
+                  </button>
+                  <button
+                    onClick={() => {
+                      setTestSuiteSummary(runAllUserTests(testCategoryFilter === 'all' ? undefined : testCategoryFilter));
+                      setSettingsSubTab('tests');
+                    }}
+                    className={`px-3 py-1.5 rounded-md font-bold transition-colors ${
+                      settingsSubTab === 'tests'
+                        ? 'bg-amber-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    2. Automated & Interactive User Tests (327 Suites)
+                  </button>
+                  <button
+                    onClick={() => setSettingsSubTab('prefs')}
+                    className={`px-3 py-1.5 rounded-md font-bold transition-colors ${
+                      settingsSubTab === 'prefs'
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    3. Display, Audio & .ZIP Export
+                  </button>
+                </div>
+
+                <span className="text-xs text-slate-400">
+                  Settings Hub: User Tests and the Multi-Agent Studio Team live exclusively here.
+                </span>
               </div>
+            ) : (
+              <div className="bg-slate-900 border border-amber-500/30 rounded-xl p-4 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-bold text-base text-amber-300">Display & Audio Settings</h2>
+                  <p className="text-xs text-slate-400">Customize piece notation, board controls, sound, and your P2P display name.</p>
+                </div>
+              </div>
+            )}
 
-              <span className="text-xs text-slate-400">
-                Settings Hub: User Tests and the Multi-Agent Studio Team live exclusively here.
-              </span>
-            </div>
-
-            {/* SUB-TAB 1: MULTI-AGENT STUDIO TEAM (QA TESTERS, DESIGNERS & SIMULATED GAMERS) */}
-            {settingsSubTab === 'agents' && (
+            {/* SUB-TAB 1: MULTI-AGENT STUDIO TEAM (local dev only) */}
+            {!staticHost && settingsSubTab === 'agents' && (
               <div className="flex-1 flex flex-col overflow-hidden space-y-3.5">
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
                   <div>
@@ -6032,8 +6051,8 @@ export default function App() {
               </div>
             )}
 
-            {/* SUB-TAB 2: AUTOMATED & INTERACTIVE USER TEST SUITE (327 TESTS) */}
-            {settingsSubTab === 'tests' && (
+            {/* SUB-TAB 2: AUTOMATED & INTERACTIVE USER TEST SUITE (local dev only) */}
+            {!staticHost && settingsSubTab === 'tests' && (
               <>
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
                   <div className="space-y-1">
@@ -6251,11 +6270,11 @@ export default function App() {
               </>
             )}
 
-            {/* SUB-TAB 3: DISPLAY, AUDIO & PROJECT EXPORT PREFERENCES */}
-            {settingsSubTab === 'prefs' && (
+            {/* SUB-TAB 3: DISPLAY & AUDIO PREFERENCES */}
+            {(staticHost || settingsSubTab === 'prefs') && (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
                 <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
-                  <h3 className="font-bold text-sm text-amber-200">Board Display, Timers & Ergonomics</h3>
+                  <h3 className="font-bold text-sm text-amber-300">Board Display, Timers & Ergonomics</h3>
                   <div className="flex items-center justify-between py-2 border-b border-slate-800">
                     <span>Piece Tile Label Style</span>
                     <button
@@ -6275,7 +6294,7 @@ export default function App() {
                     <span>Grand 36×36 5-Second Auto-Move Commander</span>
                     <button
                       onClick={() => setAutoMove36Enabled(a => !a)}
-                      className="px-3 py-1.5 rounded bg-slate-950 border border-slate-700 text-emerald-300 font-semibold"
+                      className="px-3 py-1.5 rounded bg-slate-950 border border-slate-700 text-amber-300 font-semibold"
                     >
                       {autoMove36Enabled ? 'Enabled (5.0s Countdown)' : 'Paused'}
                     </button>
@@ -6294,19 +6313,48 @@ export default function App() {
                   </div>
                 </div>
 
-                <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
-                  <h3 className="font-bold text-sm text-amber-200">Complete Source Code .ZIP Archive</h3>
-                  <p className="text-slate-400 leading-relaxed">
-                    Download the full standalone project including all 5 board scales (Dōbutsu 3×4, Standard 9×9, Chū 12×12, War-Budget 12×12, Grand 36×36), the 208+ piece engine, Multi-Agent Studio Team, and 327 User Tests.
-                  </p>
-                  <button
-                    onClick={exportFullProjectZip}
-                    disabled={isExportingZip}
-                    className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold"
-                  >
-                    {isExportingZip ? 'Packaging .ZIP Archive...' : 'Download Complete Project .ZIP'}
-                  </button>
-                </div>
+                {!staticHost ? (
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+                    <h3 className="font-bold text-sm text-amber-300">Complete Source Code .ZIP Archive</h3>
+                    <p className="text-slate-400 leading-relaxed">
+                      Download the full standalone project including all 5 board scales (Dōbutsu 3×4, Standard 9×9, Chū 12×12, War-Budget 12×12, Grand 36×36), the 208+ piece engine, Multi-Agent Studio Team, and 327 User Tests.
+                    </p>
+                    <button
+                      onClick={exportFullProjectZip}
+                      disabled={isExportingZip}
+                      className="w-full py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold"
+                    >
+                      {isExportingZip ? 'Packaging .ZIP Archive...' : 'Download Complete Project .ZIP'}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 space-y-4">
+                    <h3 className="font-bold text-sm text-amber-300">Player Profile</h3>
+                    <div className="space-y-1.5">
+                      <label className="text-slate-400 block">Display Name (shown in P2P matches)</label>
+                      <input
+                        type="text"
+                        value={progression.name}
+                        maxLength={28}
+                        onChange={e => {
+                          const updated = { ...progression, name: e.target.value };
+                          setProgression(updated);
+                          localStorage.setItem('taikyoku_player_progression', JSON.stringify(updated));
+                        }}
+                        className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-700 text-slate-100 focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div className="flex items-center justify-between py-2 border-t border-slate-800">
+                      <span>Mouse Wheel Mode</span>
+                      <button
+                        onClick={() => setWheelMode(m => (m === 'pan' ? 'zoom' : 'pan'))}
+                        className="px-3 py-1.5 rounded bg-slate-950 border border-slate-700 text-amber-300 font-semibold"
+                      >
+                        {wheelMode === 'pan' ? 'Pan Board' : 'Zoom Board'}
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
